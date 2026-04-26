@@ -2,6 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { sql } from "@/lib/db";
 import IssueActions from "@/components/IssueActions";
+import { isStale } from "@/lib/staleness";
 
 export const dynamic = "force-dynamic";
 
@@ -16,6 +17,7 @@ type IssueRow = {
   url: string;
   labels: string[];
   github_created_at: string;
+  github_updated_at: string;
 };
 
 type LatestClassification = {
@@ -52,7 +54,7 @@ type RunRow = {
 
 async function fetchAll(number: number) {
   const [issues] = (await sql`
-    SELECT id, github_repo, github_number, title, body, state, author, url, labels, github_created_at
+    SELECT id, github_repo, github_number, title, body, state, author, url, labels, github_created_at, github_updated_at
     FROM issues WHERE github_number = ${number} LIMIT 1
   `) as unknown as IssueRow[][];
   return issues;
@@ -65,11 +67,13 @@ export default async function IssueDetail({ params }: { params: Promise<{ number
   if (!Number.isSafeInteger(number) || number < 1 || number > 2147483647) notFound();
 
   const issue = ((await sql`
-    SELECT id, github_repo, github_number, title, body, state, author, url, labels, github_created_at
+    SELECT id, github_repo, github_number, title, body, state, author, url, labels, github_created_at, github_updated_at
     FROM issues WHERE github_number = ${number} LIMIT 1
   `) as unknown as IssueRow[])[0];
 
   if (!issue) notFound();
+
+  const stale = isStale(issue.github_updated_at, issue.state);
 
   const classification = ((await sql`
     SELECT category, priority, complexity, summary, reasoning, model, created_at
@@ -114,6 +118,11 @@ export default async function IssueDetail({ params }: { params: Promise<{ number
         <div className="flex items-center gap-2 flex-wrap">
           <span className="text-accentMuted">#{issue.github_number}</span>
           <h1 className="text-2xl font-bold flex-1">{issue.title}</h1>
+          {stale && (
+            <span className="chip" data-testid="stale-badge">
+              Stale since {new Date(issue.github_updated_at).toLocaleDateString()}
+            </span>
+          )}
           <span className="chip">{issue.state}</span>
         </div>
         <div className="flex items-center gap-2 flex-wrap text-sm">

@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { sql } from "@/lib/db";
+import { STALE_DAYS } from "@/lib/staleness";
 
 export const dynamic = "force-dynamic";
 
@@ -8,18 +9,25 @@ type Row = {
   github_number: number;
   title: string;
   state: string;
+  github_updated_at: string;
+  is_stale: boolean;
   category: string | null;
   priority: string | null;
   complexity: string | null;
 };
 
-async function getIssues(filter: { category?: string; priority?: string; state?: string }): Promise<Row[]> {
+type SP = { category?: string; priority?: string; state?: string; stale?: string };
+
+async function getIssues(filter: SP): Promise<Row[]> {
+  const staleOnly = filter.stale === "1";
   const rows = (await sql`
     SELECT
       i.id,
       i.github_number,
       i.title,
       i.state,
+      i.github_updated_at,
+      (i.state = 'open' AND i.github_updated_at < NOW() - make_interval(days => ${STALE_DAYS})) AS is_stale,
       latest.category,
       latest.priority,
       latest.complexity
@@ -33,6 +41,10 @@ async function getIssues(filter: { category?: string; priority?: string; state?:
       (${filter.state ?? null}::text IS NULL OR i.state = ${filter.state ?? null})
       AND (${filter.category ?? null}::text IS NULL OR latest.category = ${filter.category ?? null})
       AND (${filter.priority ?? null}::text IS NULL OR latest.priority = ${filter.priority ?? null})
+      AND (
+        ${staleOnly}::boolean = false
+        OR (i.state = 'open' AND i.github_updated_at < NOW() - make_interval(days => ${STALE_DAYS}))
+      )
     ORDER BY
       CASE latest.priority WHEN 'P0' THEN 0 WHEN 'P1' THEN 1 WHEN 'P2' THEN 2 WHEN 'P3' THEN 3 ELSE 4 END,
       i.github_created_at DESC
@@ -43,7 +55,7 @@ async function getIssues(filter: { category?: string; priority?: string; state?:
 export default async function IssuesPage({
   searchParams,
 }: {
-  searchParams: Promise<{ category?: string; priority?: string; state?: string }>;
+  searchParams: Promise<SP>;
 }) {
   const sp = await searchParams;
   const rows = await getIssues(sp);
@@ -51,6 +63,17 @@ export default async function IssuesPage({
   const categories = ["bug", "feature", "question", "docs", "chore"];
   const priorities = ["P0", "P1", "P2", "P3"];
   const states = ["open", "closed"];
+  const staleOn = sp.stale === "1";
+
+  const buildStaleHref = (next: boolean) => {
+    const params = new URLSearchParams();
+    for (const [k, v] of Object.entries(sp)) {
+      if (v && k !== "stale") params.set(k, v);
+    }
+    if (next) params.set("stale", "1");
+    const q = params.toString();
+    return q ? `?${q}` : "/issues";
+  };
 
   return (
     <div className="space-y-6">
@@ -63,6 +86,22 @@ export default async function IssuesPage({
         <FilterRow label="State" current={sp.state} options={states} param="state" sp={sp} />
         <FilterRow label="Category" current={sp.category} options={categories} param="category" sp={sp} />
         <FilterRow label="Priority" current={sp.priority} options={priorities} param="priority" sp={sp} />
+        <div className="flex items-center gap-2 flex-wrap">
+          <span className="text-xs uppercase tracking-wider text-accentMuted w-20">Stale</span>
+          <Link
+            href={buildStaleHref(false)}
+            className={`chip no-underline ${!staleOn ? "border-accent text-accent" : ""}`}
+          >
+            all
+          </Link>
+          <Link
+            href={buildStaleHref(true)}
+            className={`chip no-underline ${staleOn ? "border-accent text-accent" : ""}`}
+            data-testid="stale-toggle"
+          >
+            stale only ({STALE_DAYS}d+)
+          </Link>
+        </div>
       </div>
 
       <div className="panel">
@@ -79,6 +118,7 @@ export default async function IssuesPage({
                 >
                   {i.title}
                 </Link>
+                {i.is_stale && <span className="chip" data-testid="stale-chip">stale</span>}
                 {i.category && <span className={`chip chip-${i.category}`}>{i.category}</span>}
                 {i.priority && <span className={`chip chip-${i.priority}`}>{i.priority}</span>}
                 {i.complexity && <span className="chip">{i.complexity}</span>}
@@ -103,7 +143,7 @@ function FilterRow({
   options: string[];
   current: string | undefined;
   param: string;
-  sp: { category?: string; priority?: string; state?: string };
+  sp: SP;
 }) {
   const buildHref = (value: string | null) => {
     const params = new URLSearchParams();
