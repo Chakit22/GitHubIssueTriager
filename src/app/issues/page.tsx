@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { sql } from "@/lib/db";
+import { STALE_DAYS } from "@/lib/staleness";
 
 export const dynamic = "force-dynamic";
 
@@ -13,7 +14,10 @@ type Row = {
   complexity: string | null;
 };
 
-async function getIssues(filter: { category?: string; priority?: string; state?: string }): Promise<Row[]> {
+type SearchParams = { category?: string; priority?: string; state?: string; stale?: string };
+
+async function getIssues(filter: SearchParams): Promise<Row[]> {
+  const stale = filter.stale === "1";
   const rows = (await sql`
     SELECT
       i.id,
@@ -33,6 +37,10 @@ async function getIssues(filter: { category?: string; priority?: string; state?:
       (${filter.state ?? null}::text IS NULL OR i.state = ${filter.state ?? null})
       AND (${filter.category ?? null}::text IS NULL OR latest.category = ${filter.category ?? null})
       AND (${filter.priority ?? null}::text IS NULL OR latest.priority = ${filter.priority ?? null})
+      AND (
+        ${stale} = FALSE
+        OR (i.state = 'open' AND i.github_updated_at < NOW() - (${STALE_DAYS} || ' days')::interval)
+      )
     ORDER BY
       CASE latest.priority WHEN 'P0' THEN 0 WHEN 'P1' THEN 1 WHEN 'P2' THEN 2 WHEN 'P3' THEN 3 ELSE 4 END,
       i.github_created_at DESC
@@ -43,7 +51,7 @@ async function getIssues(filter: { category?: string; priority?: string; state?:
 export default async function IssuesPage({
   searchParams,
 }: {
-  searchParams: Promise<{ category?: string; priority?: string; state?: string }>;
+  searchParams: Promise<SearchParams>;
 }) {
   const sp = await searchParams;
   const rows = await getIssues(sp);
@@ -63,6 +71,7 @@ export default async function IssuesPage({
         <FilterRow label="State" current={sp.state} options={states} param="state" sp={sp} />
         <FilterRow label="Category" current={sp.category} options={categories} param="category" sp={sp} />
         <FilterRow label="Priority" current={sp.priority} options={priorities} param="priority" sp={sp} />
+        <StaleToggle active={sp.stale === "1"} sp={sp} />
       </div>
 
       <div className="panel">
@@ -103,7 +112,7 @@ function FilterRow({
   options: string[];
   current: string | undefined;
   param: string;
-  sp: { category?: string; priority?: string; state?: string };
+  sp: SearchParams;
 }) {
   const buildHref = (value: string | null) => {
     const params = new URLSearchParams();
@@ -132,6 +141,35 @@ function FilterRow({
           {o}
         </Link>
       ))}
+    </div>
+  );
+}
+
+function StaleToggle({ active, sp }: { active: boolean; sp: SearchParams }) {
+  const buildHref = (next: boolean) => {
+    const params = new URLSearchParams();
+    for (const [k, v] of Object.entries(sp)) {
+      if (v && k !== "stale") params.set(k, v);
+    }
+    if (next) params.set("stale", "1");
+    const q = params.toString();
+    return q ? `?${q}` : "/issues";
+  };
+  return (
+    <div className="flex items-center gap-2 flex-wrap" data-testid="stale-toggle">
+      <span className="text-xs uppercase tracking-wider text-accentMuted w-20">Stale</span>
+      <Link
+        href={buildHref(false)}
+        className={`chip no-underline ${!active ? "border-accent text-accent" : ""}`}
+      >
+        all
+      </Link>
+      <Link
+        href={buildHref(true)}
+        className={`chip no-underline ${active ? "border-accent text-accent" : ""}`}
+      >
+        stale only
+      </Link>
     </div>
   );
 }
