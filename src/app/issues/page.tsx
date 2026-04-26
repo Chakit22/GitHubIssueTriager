@@ -1,7 +1,14 @@
 import Link from "next/link";
 import { sql } from "@/lib/db";
+import { STALE_DAYS } from "@/lib/staleness";
 
 export const dynamic = "force-dynamic";
+
+type SearchParams = { category?: string; priority?: string; state?: string; stale?: string };
+
+function isStaleParamOn(value: string | undefined): boolean {
+  return value === "1" || value === "true";
+}
 
 type Row = {
   id: number;
@@ -13,7 +20,13 @@ type Row = {
   complexity: string | null;
 };
 
-async function getIssues(filter: { category?: string; priority?: string; state?: string }): Promise<Row[]> {
+async function getIssues(filter: {
+  category?: string;
+  priority?: string;
+  state?: string;
+  stale?: boolean;
+}): Promise<Row[]> {
+  const stale = filter.stale === true;
   const rows = (await sql`
     SELECT
       i.id,
@@ -33,6 +46,10 @@ async function getIssues(filter: { category?: string; priority?: string; state?:
       (${filter.state ?? null}::text IS NULL OR i.state = ${filter.state ?? null})
       AND (${filter.category ?? null}::text IS NULL OR latest.category = ${filter.category ?? null})
       AND (${filter.priority ?? null}::text IS NULL OR latest.priority = ${filter.priority ?? null})
+      AND (${stale} = false OR (
+        i.state = 'open'
+        AND i.github_updated_at < NOW() - (INTERVAL '1 day' * ${STALE_DAYS})
+      ))
     ORDER BY
       CASE latest.priority WHEN 'P0' THEN 0 WHEN 'P1' THEN 1 WHEN 'P2' THEN 2 WHEN 'P3' THEN 3 ELSE 4 END,
       i.github_created_at DESC
@@ -43,14 +60,18 @@ async function getIssues(filter: { category?: string; priority?: string; state?:
 export default async function IssuesPage({
   searchParams,
 }: {
-  searchParams: Promise<{ category?: string; priority?: string; state?: string }>;
+  searchParams: Promise<SearchParams>;
 }) {
   const sp = await searchParams;
-  const rows = await getIssues(sp);
+  const stale = isStaleParamOn(sp.stale);
+  const rows = await getIssues({ ...sp, stale });
 
   const categories = ["bug", "feature", "question", "docs", "chore"];
   const priorities = ["P0", "P1", "P2", "P3"];
   const states = ["open", "closed"];
+
+  const staleHref = buildStaleHref(sp, !stale);
+  const staleClearHref = buildStaleHref(sp, false);
 
   return (
     <div className="space-y-6">
@@ -63,6 +84,21 @@ export default async function IssuesPage({
         <FilterRow label="State" current={sp.state} options={states} param="state" sp={sp} />
         <FilterRow label="Category" current={sp.category} options={categories} param="category" sp={sp} />
         <FilterRow label="Priority" current={sp.priority} options={priorities} param="priority" sp={sp} />
+        <div className="flex items-center gap-2 flex-wrap">
+          <span className="text-xs uppercase tracking-wider text-accentMuted w-20">Stale</span>
+          <Link
+            href={staleHref}
+            className={`chip no-underline ${stale ? "border-accent text-accent" : ""}`}
+            data-testid="stale-toggle"
+          >
+            {stale ? `stale only (>${STALE_DAYS}d) ✓` : `show stale only (>${STALE_DAYS}d)`}
+          </Link>
+          {stale && (
+            <Link href={staleClearHref} className="chip no-underline">
+              clear
+            </Link>
+          )}
+        </div>
       </div>
 
       <div className="panel">
@@ -92,6 +128,16 @@ export default async function IssuesPage({
   );
 }
 
+function buildStaleHref(sp: SearchParams, on: boolean): string {
+  const params = new URLSearchParams();
+  for (const [k, v] of Object.entries(sp)) {
+    if (v && k !== "stale") params.set(k, v);
+  }
+  if (on) params.set("stale", "1");
+  const q = params.toString();
+  return q ? `?${q}` : "/issues";
+}
+
 function FilterRow({
   label,
   options,
@@ -103,7 +149,7 @@ function FilterRow({
   options: string[];
   current: string | undefined;
   param: string;
-  sp: { category?: string; priority?: string; state?: string };
+  sp: SearchParams;
 }) {
   const buildHref = (value: string | null) => {
     const params = new URLSearchParams();
